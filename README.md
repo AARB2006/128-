@@ -2,8 +2,8 @@
 
 A web app for building a personal music library from YouTube links. Each family member signs in with Google, imports up to ten YouTube links at a time, manages their own songs, arranges them into playlists, and exports a playlist as a ZIP of numbered MP3s.
 
-> **Status:** Milestone 4 (Export), plus a UI refresh: dark theme, account menu, skeleton loading, library paging, and pages that stay in step across tabs and browsers. Cleanup and security review done. Runs as an installed app on Windows family computers: see [INSTALL.md](INSTALL.md).
-> **Version:** 0.4.0
+> **Status:** Final release. Import, library, playlists and export (Milestones 1–4), plus a UI refresh, cleanup and security review. Runs as an installed app on Windows family computers: see [INSTALL.md](INSTALL.md).
+> **Version:** 1.0.0
 
 ---
 
@@ -481,7 +481,7 @@ EXPORT_MIN_FREE_MB=1024
 Important:
 
 - **No secret key.** `backend/.env` holds only public values. Never add a secret key (`sb_secret_...`) to it, to `.env.local`, to `supabase-public.env` or to any `VITE_` variable.
-- `supabase-public.env` (in the repository root) holds the same two public values, so the Windows Setup asks nothing. Because the repository is public, limit Google sign-in to your family (INSTALL.md, "Once per Supabase project").
+- `supabase-public.env` (in the repository root) holds the same two public values, so the Windows Setup asks nothing. They're public by design: row-level security, not these values, keeps each person's data private.
 - `.env` and `.env.local` are git-ignored. Don't remove that rule.
 - The backend reads `.env` only when it starts. Restart it after any change.
 - Keep the backend on `--host 127.0.0.1` (section 9; the Windows start script does this). That makes it reachable only from the same computer, not from other devices on the network.
@@ -672,7 +672,7 @@ This checks that the app compiles. There are no automated frontend tests yet, so
 - **Live updates need Realtime turned on** (section 8.4, step 3). Without it, pages still catch up when you return to the tab, but don't update by themselves.
 - **Delete notices reach every signed-in user.** Supabase can't check who owned a deleted row, so it sends the deleted row's ID (a random ID, no titles or names) to everyone watching that table. Pages ignore IDs they aren't showing, except removals from a playlist, which cause a quiet reload.
 - **Daily quotas:** the defaults in `private.app_limits` are placeholder values. Set them to what you want (section 6).
-- **Google consent screen:** keep it in **Testing**, with your family as test users (INSTALL.md), because the repository and `supabase-public.env` are public.
+- **Google sign-in is open.** Anyone with a Google account can sign in, because the repository and `supabase-public.env` are public. A stranger who signs in only ever sees their own, empty library (row-level security).
 - **Song details are trusted from the user's own computer.** Without a secret key, someone with technical skill could call the import functions directly and add songs with made-up titles to their *own* library. It can't affect anyone else.
 
 ---

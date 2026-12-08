@@ -27,7 +27,7 @@ No passwords or keys are needed. The project's two public Supabase settings come
 
 ## Install
 
-1. **Download YT-MP3.** On the project's GitHub page, choose **Code → Download ZIP**.
+1. **Download YT-MP3.** On the project's GitHub page, open **Releases**, choose the newest version, and download **Source code (zip)**.
 2. **Unblock and extract it:**
    - Right-click the ZIP, choose **Properties**, tick **Unblock** (if it's there), and click **OK**.
    - Extract the ZIP to a folder you'll keep, for example `C:\Users\<name>\YT-MP3`.
@@ -72,7 +72,7 @@ Delete the YT-MP3 folder and the desktop shortcut. Python, Node.js and FFmpeg ca
 | Start: "Another program is using port 8000" | Close that program, or restart the computer. |
 | Start: "isn't set up on this computer yet" | Run **Setup YT-MP3.bat** first. |
 | After choosing a Google account, you land on the wrong page or see a redirect error | Add `http://localhost:8000/**` to Supabase's Redirect URLs (see "Once per Supabase project" above). |
-| Google says the app is in testing / access blocked | Add that person's Gmail address under **Test users** (see "Once per Supabase project", step 3). |
+| Google says the app is in testing / access blocked | In **Google Cloud Console → Google Auth Platform → Audience**, publish the app, or add that person's Gmail address under **Test users**. |
 | Imports or exports fail with "Could not find the function public.start_import" | The database upgrade hasn't been run yet (see "Once per Supabase project", step 1). |
 | Exports say the audio converter is missing | Run Setup again; it reinstalls FFmpeg. |
 | Imports suddenly fail for every link | Restart YT-MP3 with internet on, so it can update yt-dlp. |
@@ -85,5 +85,6 @@ Setup keeps a log in `logs\setup.log` in the YT-MP3 folder. It's useful when ask
   - YT-MP3 works with each person's own Google sign-in. Starting an import or export gives that one job a key of its own, which stops working when the job ends.
   - A lost or hacked computer can therefore only reach the data of whoever was signed in on it, not everyone's.
   - If someone ever installed an older YT-MP3 that kept the secret key in `backend\.env`, running the new Setup removes it.
+- **Sign-in is open to any Google account.** The project's settings are public, but a stranger who signs in only ever sees their own, empty library.
 - **If a computer is lost:** that person can sign out of all devices from their Google account. Nothing else needs changing.
 - **Only reachable from the computer itself.** YT-MP3 only listens on the computer itself (`127.0.0.1`), so other devices on the network can't reach it.

@@ -24,10 +24,6 @@ No passwords or keys are needed. The project's two public Supabase settings come
    ```
 
    Without it, Google sign-in sends people to the wrong page after they choose their account.
-3. **Limit who can sign in.** The repository is public, so anyone could find the project's address. Keep sign-in to your family. In **Google Cloud Console → Google Auth Platform → Audience**, keep the app in **Testing** and add each family member's Gmail address under **Test users**.
-   - Alternatively, in Supabase, turn off **Authentication → Sign In / Providers → Allow new users to sign up** once everyone has signed in once. Turn it on briefly to add someone.
-
-   Either way, a stranger who signs in only ever sees an empty library of their own. Limiting sign-in just keeps them out entirely.
 
 ## Install
 

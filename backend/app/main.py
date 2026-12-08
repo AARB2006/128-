@@ -1,58 +1,85 @@
-from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
+"""
+FastAPI app: defines the import and export endpoints,
+CORS, and startup/shutdown tasks.
+"""
 
-from .exporter import create_playlist_zip, ExportError
-
-from datetime import datetime
 import logging
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from uuid import UUID
 
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session, joinedload
-from sqlalchemy.exc import IntegrityError
+from fastapi.responses import FileResponse, Response
 
-from .database import get_db
-from .models import Playlist, Song, PlaylistSong
+from . import config
+from .auth import SignedInUser, get_signed_in_user
+from .errors import api_error
+from .exports import service as exports
+from .frontend import mount_frontend
+from .importer import ImportRejected, prepare_import, run_import
 from .schemas import (
+    DownloadLink,
+    ExportRequest,
+    ExportStarted,
     ImportRequest,
-    ImportResponse,
-    ImportedTrack,
-    SkippedTrack,
-    PlaylistListResponse,
-    PlaylistResponse,
-    TrackResponse,
+    ImportStarted,
 )
-from .config import MAX_LINKS_PER_IMPORT
-from .youtube import parse_video_id, watch_url, InvalidLink
-from .metadata import fetch_metadata, VideoRejected
+from .jobs import JobKeys
+from .supabase_store import StoreError, SupabaseStore
 
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="YT-MP3 Family Playlist Maker API")
+
+@lru_cache
+def get_store() -> SupabaseStore:
+    if not config.supabase_is_configured():
+        api_error(503, "The server is not configured yet.")
+
+    return SupabaseStore(
+        config.SUPABASE_URL, config.SUPABASE_PUBLISHABLE_KEY, jobs=JobKeys(config.JOBS_FILE)
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Closing YT-MP3 stops running imports and exports; mark the ones this
+    # computer was running as interrupted instead of leaving them "running".
+    if config.supabase_is_configured():
+        try:
+            count = get_store().recover_interrupted_jobs()
+            if count:
+                logger.info("Marked %s interrupted job(s) as failed", count)
+        except Exception:
+            logger.exception("Could not clean up interrupted jobs")
+    else:
+        logger.warning("Supabase is not configured; imports and exports are disabled.")
+
+    # Then delete any files they left behind.
+    try:
+        exports.sweep()
+    except Exception:
+        logger.exception("Could not clean up old export files")
+    exports.start_sweeper()
+
+    if not exports.ffmpeg_available():
+        logger.warning("FFmpeg was not found; exports are disabled.")
+
+    yield
+
+
+app = FastAPI(title="YT-MP3 Family Playlist Maker API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
-    allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_origins=config.ALLOWED_ORIGINS,
+    allow_credentials=False,  # we use a bearer token, not cookies
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Content-Disposition"],
 )
-
-
-def api_error(status_code, message, problems=None):
-    raise HTTPException(
-        status_code=status_code,
-        detail={
-            "message": message,
-            "problems": problems or [],
-        },
-    )
 
 
 @app.get("/health")
@@ -60,315 +87,142 @@ def health_check():
     return {"status": "ok"}
 
 
-@app.get("/playlists", response_model=PlaylistListResponse)
-def list_playlists(db: Session = Depends(get_db)):
-    playlists = (
-        db.query(Playlist)
-        .options(
-            joinedload(Playlist.playlist_songs)
-            .joinedload(PlaylistSong.song)
-        )
-        .order_by(Playlist.created_at.desc(), Playlist.playlist_id.desc())
-        .all()
-    )
-
-    result = []
-
-    for playlist in playlists:
-        associations = sorted(
-            playlist.playlist_songs,
-            key=lambda item: item.position,
-        )
-
-        tracks = [
-            TrackResponse(
-                song_id=item.song.song_id,
-                video_id=item.song.video_id,
-                title=item.song.title,
-                source_url=item.song.source_url,
-                duration_seconds=item.song.duration_seconds,
-                position=item.position,
-            )
-            for item in associations
-        ]
-
-        created_at = (
-            playlist.created_at.isoformat()
-            if playlist.created_at
-            else None
-        )
-
-        result.append(
-            PlaylistResponse(
-                playlist_id=playlist.playlist_id,
-                name=playlist.name,
-                created_at=created_at,
-                track_count=len(tracks),
-                tracks=tracks,
-            )
-        )
-
-    return PlaylistListResponse(
-        playlists=result,
-        max_links_per_import=MAX_LINKS_PER_IMPORT,
-    )
-
-
-@app.post("/playlists", response_model=ImportResponse, status_code=201)
-def import_playlist(
+@app.post("/imports", response_model=ImportStarted, status_code=202)
+def start_import(
     request: ImportRequest,
-    db: Session = Depends(get_db),
+    background_tasks: BackgroundTasks,
+    user: SignedInUser = Depends(get_signed_in_user),
+    store: SupabaseStore = Depends(get_store),
 ):
-    # 1. Remove blank lines while preserving their original line numbers.
-    entries = [
-        {"line": index + 1, "url": raw.strip()}
-        for index, raw in enumerate(request.urls)
-        if raw.strip()
-    ]
+    """
+    Validate the links and start importing them in the background.
 
-    if not entries:
-        api_error(422, "Enter at least one YouTube link.")
-
-    if len(entries) > MAX_LINKS_PER_IMPORT:
-        api_error(
-            422,
-            f"You can import at most {MAX_LINKS_PER_IMPORT} links at a time.",
-        )
-
-    # 2. Validate every URL before making network requests.
-    problems = []
-    skipped = []
-    unique_entries = []
-    seen_ids = set()
-
-    for entry in entries:
-        try:
-            video_id = parse_video_id(entry["url"])
-        except InvalidLink as error:
-            problems.append({
-                "line": entry["line"],
-                "url": entry["url"],
-                "reason": str(error),
-            })
-            continue
-
-        if video_id in seen_ids:
-            skipped.append(
-                SkippedTrack(
-                    line=entry["line"],
-                    url=entry["url"],
-                    reason="Duplicate video in this import.",
-                )
-            )
-            continue
-
-        seen_ids.add(video_id)
-
-        unique_entries.append({
-            "line": entry["line"],
-            "url": entry["url"],
-            "video_id": video_id,
-        })
-
-    if problems:
-        api_error(422, "Some submitted links are invalid.", problems)
-
-    if not unique_entries:
-        api_error(409, "There are no new videos to import.")
-
-    # 3. Retrieve and verify metadata before touching the database.
-    verified_tracks = []
-
-    for entry in unique_entries:
-        try:
-            metadata = fetch_metadata(watch_url(entry["video_id"]))
-
-            verified_tracks.append({
-                **metadata,
-                "source_url": watch_url(entry["video_id"]),
-                "line": entry["line"],
-            })
-
-        except VideoRejected as error:
-            problems.append({
-                "line": entry["line"],
-                "url": entry["url"],
-                "reason": str(error),
-            })
-
-        except Exception:
-            logger.exception(
-                "Unexpected metadata error for video %s",
-                entry["video_id"],
-            )
-            problems.append({
-                "line": entry["line"],
-                "url": entry["url"],
-                "reason": "An unexpected error occurred while checking this video.",
-            })
-
-    if problems:
-        api_error(
-            422,
-            "Some videos could not be verified. Nothing was imported.",
-            problems,
-        )
-
-    if not verified_tracks:
-        api_error(409, "There are no videos available to import.")
-
-    # 4. Save the playlist, songs, and associations in one transaction.
+    Returns straight away with the batch id. The browser then watches
+    progress by reading that batch's import_items rows from Supabase
+    (row-level security lets each user read only their own).
+    """
     try:
-        with db.begin():
-            playlist = Playlist(name=request.name)
-            db.add(playlist)
-            db.flush()
+        batch_id, entries = prepare_import(store, user, request.urls)
 
-            video_ids = [
-                track["video_id"]
-                for track in verified_tracks
-            ]
+    except ImportRejected as error:
+        api_error(error.status_code, error.message)
 
-            existing_songs = (
-                db.query(Song)
-                .filter(Song.video_id.in_(video_ids))
-                .all()
-            )
+    except StoreError:
+        api_error(503, "Could not reach the database. Please try again.")
 
-            songs_by_video_id = {
-                song.video_id: song
-                for song in existing_songs
-            }
+    if any(entry.status == "pending" for entry in entries):
+        background_tasks.add_task(run_import, store, batch_id, entries)
 
-            for track in verified_tracks:
-                video_id = track["video_id"]
-
-                if video_id not in songs_by_video_id:
-                    song = Song(
-                        video_id=video_id,
-                        source_url=track["source_url"],
-                        title=track["title"],
-                        duration_seconds=track["duration_seconds"],
-                    )
-
-                    db.add(song)
-                    db.flush()
-
-                    songs_by_video_id[video_id] = song
-
-            added = []
-
-            for position, track in enumerate(verified_tracks, start=1):
-                song = songs_by_video_id[track["video_id"]]
-
-                association = PlaylistSong(
-                    playlist_id=playlist.playlist_id,
-                    song_id=song.song_id,
-                    position=position,
-                )
-
-                db.add(association)
-
-                added.append(
-                    ImportedTrack(
-                        video_id=song.video_id,
-                        title=song.title,
-                        duration_seconds=song.duration_seconds,
-                        position=position,
-                    )
-                )
-
-            playlist_id = playlist.playlist_id
-
-    except IntegrityError:
-        db.rollback()
-        logger.exception("Database integrity error during playlist import")
-        api_error(
-            409,
-            "The playlist could not be saved because of a database conflict.",
-        )
-
-    return ImportResponse(
-        playlist_id=playlist_id,
-        name=request.name,
-        track_count=len(added),
-        added=added,
-        skipped=skipped,
-    )
+    return ImportStarted(batch_id=batch_id, total_links=len(entries))
 
 
-@app.post("/playlists/{playlist_id}/export")
-def export_playlist(
-    playlist_id: int,
-    db: Session = Depends(get_db),
+# ---- exports ------------------------------------------------------------------
+
+def _export_error(error: exports.ExportRejected):
+    api_error(error.status_code, error.message)
+
+
+@app.post("/exports", response_model=ExportStarted, status_code=202)
+def start_export(
+    request: ExportRequest,
+    user: SignedInUser = Depends(get_signed_in_user),
+    store: SupabaseStore = Depends(get_store),
 ):
-    # Retrieve the playlist and its tracks.
-    playlist = (
-        db.query(Playlist)
-        .options(
-            joinedload(Playlist.playlist_songs)
-            .joinedload(PlaylistSong.song)
-        )
-        .filter(Playlist.playlist_id == playlist_id)
-        .first()
-    )
-
-    if playlist is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Playlist not found.",
-        )
-
-    associations = sorted(
-        playlist.playlist_songs,
-        key=lambda item: item.position,
-    )
-
-    playlist_name = playlist.name
-
-    # Copy the necessary data before closing the database session.
-    tracks = [
-        {
-            "video_id": item.song.video_id,
-            "title": item.song.title,
-            "position": item.position,
-        }
-        for item in associations
-    ]
-
-    # Don't keep a database connection occupied during downloads.
-    db.close()
-
-    if not tracks:
-        raise HTTPException(
-            status_code=409,
-            detail="This playlist has no tracks to export.",
-        )
-
+    """
+    Check the playlist and queue its export. Returns straight away; the browser
+    then reads progress from its `exports` row in Supabase.
+    """
     try:
-        temp_dir, zip_path, zip_name = create_playlist_zip(
-            playlist_name,
-            tracks,
-        )
+        job = exports.prepare_export(store, user, str(request.playlist_id))
+    except exports.ExportRejected as error:
+        _export_error(error)
+    except StoreError:
+        api_error(503, "Could not reach the database. Please try again.")
 
-    except ExportError as error:
-        raise HTTPException(
-            status_code=422,
-            detail=str(error),
-        )
+    exports.submit(store, job)
+    return ExportStarted(export_id=job.export_id, total_songs=len(job.tracks))
 
-    except Exception:
-        logger.exception("Unexpected playlist export error")
 
-        raise HTTPException(
-            status_code=500,
-            detail="An unexpected error occurred while exporting the playlist.",
-        )
+@app.post("/exports/{export_id}/cancel", status_code=202)
+def cancel_export(
+    export_id: UUID,
+    user: SignedInUser = Depends(get_signed_in_user),
+    store: SupabaseStore = Depends(get_store),
+):
+    try:
+        exports.request_cancel(store, user, str(export_id))
+    except exports.ExportRejected as error:
+        _export_error(error)
+    except StoreError:
+        api_error(503, "Could not reach the database. Please try again.")
 
-    return FileResponse(
-        path=zip_path,
-        filename=zip_name,
-        media_type="application/zip",
-        background=BackgroundTask(temp_dir.cleanup),
-    )
+    return {"status": "cancelling"}
 
+
+@app.post("/exports/{export_id}/download-link", response_model=DownloadLink)
+def export_download_link(
+    export_id: UUID,
+    user: SignedInUser = Depends(get_signed_in_user),
+    store: SupabaseStore = Depends(get_store),
+):
+    try:
+        path = exports.create_download_link(store, user, str(export_id))
+    except exports.ExportRejected as error:
+        _export_error(error)
+    except StoreError:
+        api_error(503, "Could not reach the database. Please try again.")
+
+    return DownloadLink(path=path)
+
+
+@app.get("/exports/download/{token}")
+def download_export(token: str):
+    """
+    A normal browser download, so there is no Authorization header here:
+    the short-lived token from /download-link is the permission.
+    """
+    try:
+        path, name = exports.redeem_download_link(token)
+    except exports.ExportRejected as error:
+        _export_error(error)
+
+    return FileResponse(path, filename=name, media_type="application/zip")
+
+
+@app.delete("/exports/{export_id}", status_code=204)
+def remove_export(
+    export_id: UUID,
+    user: SignedInUser = Depends(get_signed_in_user),
+    store: SupabaseStore = Depends(get_store),
+):
+    """Remove one finished export from the history (and delete its ZIP)."""
+    try:
+        exports.delete_export(store, user, str(export_id))
+    except exports.ExportRejected as error:
+        _export_error(error)
+    except StoreError:
+        api_error(503, "Could not reach the database. Please try again.")
+
+    return Response(status_code=204)
+
+
+@app.delete("/exports")
+def clear_export_history(
+    user: SignedInUser = Depends(get_signed_in_user),
+    store: SupabaseStore = Depends(get_store),
+):
+    """Remove every finished export from the history. A running one is kept."""
+    try:
+        deleted = exports.clear_history(store, user)
+    except StoreError:
+        api_error(503, "Could not reach the database. Please try again.")
+
+    return {"deleted": deleted}
+
+
+# ---- The app itself (installed mode) ------------------------------------------
+
+# Added last, so every API route above is matched first.
+if config.FRONTEND_DIST_DIR:
+    served_from = mount_frontend(app, config.FRONTEND_DIST_DIR)
+    logger.info("Serving the app from %s", served_from)

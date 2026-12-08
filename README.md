@@ -1,169 +1,169 @@
-
 # YT-MP3: Family Playlist Maker
 
-A local proof-of-concept application for creating music playlists from individual YouTube video links, storing playlist information in a MySQL database, and exporting authorized audio as MP3 files packaged in a ZIP archive.
+A web app for building a personal music library from YouTube links. Each family member signs in with Google, imports up to ten YouTube links at a time, manages their own songs, arranges them into playlists, and exports a playlist as a ZIP of numbered MP3s.
 
-> **Project Status:** Proof of Concept (POC) / Beta  
-> **Version:** 0.1.0  
-> **Purpose:** Demonstrate the feasibility of the proposed technology stack and core application workflow.
+> **Status:** Milestone 4 (Export), plus a UI refresh: dark theme, account menu, skeleton loading, library paging, and pages that stay in step across tabs and browsers. Cleanup and security review done. Runs as an installed app on Windows family computers: see [INSTALL.md](INSTALL.md).
+> **Version:** 0.4.0
 
 ---
 
 ## Table of Contents
 
-- [1. Project Overview](#1-project-overview)
-- [2. Objectives](#2-objectives)
-- [3. Features](#3-features)
-- [4. Technology Stack](#4-technology-stack)
-- [5. System Architecture](#5-system-architecture)
-- [6. Project Structure](#6-project-structure)
-- [7. Database Design](#7-database-design)
-- [8. Requirements and Prerequisites](#8-requirements-and-prerequisites)
-- [9. Installation and Configuration](#9-installation-and-configuration)
-- [10. Running the Application](#10-running-the-application)
-- [11. Using the Application](#11-using-the-application)
-- [12. API Endpoints](#12-api-endpoints)
-- [13. Testing](#13-testing)
-- [14. Current Limitations](#14-current-limitations)
-- [15. Future Development](#15-future-development)
-- [16. Legal and Usage Considerations](#16-legal-and-usage-considerations)
+1. [Overview](#1-overview)
+2. [Features](#2-features)
+3. [How It Works](#3-how-it-works)
+4. [Technology Stack](#4-technology-stack)
+5. [Project Structure](#5-project-structure)
+6. [Database](#6-database)
+7. [Prerequisites](#7-prerequisites)
+8. [Installation and Configuration](#8-installation-and-configuration)
+9. [Running the Application](#9-running-the-application)
+10. [Using the Application](#10-using-the-application)
+11. [Backend API](#11-backend-api)
+12. [Testing](#12-testing)
+13. [Current Limitations](#13-current-limitations)
+14. [Roadmap](#14-roadmap)
+15. [Legal and Usage Considerations](#15-legal-and-usage-considerations)
 
 ---
 
-## 1. Project Overview
+## 1. Overview
 
-YT-MP3: Family Playlist Maker is a web-based proof of concept that demonstrates a workflow for creating playlists from individual YouTube video links and exporting their audio as MP3 files.
+YT-MP3 is split into three parts:
 
-The application allows users to provide a playlist name and submit up to ten YouTube video links per import. The backend validates the submitted links, retrieves video metadata, and stores playlist information in a MySQL database.
+- **Vue frontend:** the signed-in app (sidebar, Music Library, Import Music, Playlists, Export History) and the landing page with Google sign-in.
+- **Supabase:** Google sign-in, the Postgres database, and row-level security (RLS) that keeps each user's data separate.
+- **FastAPI backend:** checks links, reads video metadata with yt-dlp, saves songs through database functions, and builds export ZIPs (yt-dlp + FFmpeg). It holds **no secret key**: it acts as the signed-in user, and background work uses a key that only works for its own job (section 6).
 
-Users can view previously created playlists, select a playlist, and export its tracks as individual MP3 files packaged into a ZIP archive.
+Songs are stored as **links plus metadata only** (title, duration, canonical URL). Audio is only created temporarily during an export, and the ZIP is deleted shortly after.
 
-The prototype uses a Vue-based frontend and a Python FastAPI backend. It is intended to serve as a functional blueprint for the development of a more complete family playlist management system.
-
-### Project Scope
-
-This implementation focuses on demonstrating the feasibility of the following workflow:
-
-1. Accept YouTube video links from the user.
-2. Validate the submitted links.
-3. Retrieve video metadata.
-4. Create and store playlists in a database.
-5. Retrieve and display saved playlists.
-6. Download authorized audio and convert it into MP3 format.
-7. Package the resulting MP3 files into a ZIP archive.
-8. Provide the ZIP archive to the user.
-
-The current implementation prioritizes core functionality and simplicity over production-level infrastructure.
+Each user has a private library. If two users import the same YouTube video, each gets their own copy of the song record.
 
 ---
 
-## 2. Objectives
+## 2. Features
 
-The primary objectives of this proof of concept are:
+### Current
 
-- Demonstrate the integration of a Vue frontend with a Python FastAPI backend.
-- Implement validation of individual YouTube video URLs.
-- Retrieve video metadata using yt-dlp.
-- Store playlists, songs, and playlist associations in MySQL.
-- Preserve the ordering of tracks within each playlist.
-- Reuse song records when the same YouTube video appears in multiple playlists.
-- Convert authorized audio into MP3 format using FFmpeg.
-- Generate ZIP archives containing the exported playlist tracks.
-- Establish a functional foundation for future system development.
+- **Landing page:** a violet panel introducing Import, Playlists and Export, and a **Continue with Google** button. The background shapes drift slowly and the cards lift on hover; all motion stops when the system's "reduce motion" setting is on.
+- **Google sign-in** through Supabase Auth. Each new account gets a profile automatically.
+- **Music Library:** lists your songs, newest first, with:
+  - Four summary cards at the top: songs, playlists using them, total length, and the last day you added songs.
+  - Each song's YouTube thumbnail, title, link, length, playlists and date added.
+  - 20 songs per page, with **Previous** / **Next** and "Showing 21–40 of 312" in the footer. A new search starts from page 1, and the stat cards always count the whole library.
+  - Live search by title or link.
+  - Select one, several, or all songs. Ticks stay when you change page; the header checkbox ticks or unticks the current page.
+  - Delete with a confirmation dialog. Deleting a song also removes it from your own playlists.
+  - A **Playlists** column showing how many playlists each song is in. Click it for a popup listing those playlists, each linking to its page.
+  - **Add to Playlist:** pick one of your playlists (shown with their song counts) for the selected songs. Songs are added in library order, songs already in that playlist are skipped, and a message says how many were added. If you have no playlists yet, the popup links to Add Playlist.
+  - An empty state for new accounts.
+- **Import Music:**
+  - Paste up to 10 YouTube links, one per line. Blank lines are ignored.
+  - Accepted formats: `youtube.com/watch?v=` (also `www.`, `m.` and `music.`), `youtu.be/`, `/shorts/`, `/embed/`, `/live/`, `/v/`, and `youtube-nocookie.com/embed/`. Links pasted without `https://` are accepted too.
+  - Videos are rejected if they're private, members-only, Premium-only, age-restricted, live or upcoming, or longer than `MAX_VIDEO_SECONDS` (default 30 minutes).
+  - Each link is checked on its own. A bad link doesn't cancel the others.
+  - An animated progress bar shows "Importing Music 2/3..." while the import runs.
+  - When it finishes, you see a summary: songs added, duplicates skipped, and each failed link with its reason. Failed links go back in the box so you can fix them and retry.
+  - Reloading the page, or opening it on another device, picks the running import back up.
+  - Daily quota per user (default 100 links per rolling 24 hours), set in the database (`private.app_limits`, section 6).
+  - Only one import can run at a time per user.
+- **Playlists page:**
+  - Lists your playlists, newest first, with the name, description, number of songs, total length, date created and when it was last exported.
+  - Live search by playlist name or description.
+  - Select one, several, or all playlists and delete them after a confirmation (which names the playlist when only one is selected). The songs stay in your library.
+  - Each row has a ⋮ menu with **Edit playlist**, which opens the playlist, and **Export playlist**, which opens the export popup.
+  - An empty state when you have no playlists.
+- **Add Playlist page:** give the playlist a name (required, up to 100 characters) and an optional description (up to 500 characters, with a live counter). After saving you go straight to the new playlist so you can add songs.
+- **Playlist page** (open a playlist from the list):
+  - Labels under the name show the number of songs, the total length and the date created.
+  - Click the name or description to edit them in a popup. Nothing is saved until you press **Save**.
+  - **Add Song** opens a searchable picker with the library songs that aren't in the playlist yet, including a "Select all" box. New songs go to the end, in the order they're listed.
+  - Songs are numbered in playlist order. Reorder them by dragging a row (on touch screens, press briefly first), or with **Move up** / **Move down** in the row's ⋮ menu. The new order saves automatically; if saving fails, the list goes back to the last saved order.
+  - Reordering is paused while a search is active, so the numbers always match the full playlist.
+  - Search within the playlist by title or link. Select songs and click **Remove Songs**, or use **Delete song** in a row's ⋮ menu. Both take the song out of this playlist straight away, with no confirmation; it stays in your library.
+  - **Delete Playlist** with a confirmation.
+  - **Export Playlist** opens the export popup (disabled for an empty playlist, or while another export is running).
+  - A "Playlist not found" page for deleted playlists or wrong links.
+- **Sidebar:** can be collapsed to icons on desktop, and becomes a slide-out menu on small screens. Your name and email at the bottom open a menu with **Log out**. The menu opens to the side when the sidebar is collapsed.
+- **Logging out** shows "Logging you out…" for about a second. Supabase removes the session from the browser and revokes it on its server, then the app reloads on the landing page, so nothing from your account stays in memory and Back can't return to the app. If the session can't be removed, the app says so and you stay signed in.
+- **Loading:** pages show grey placeholder shapes in the layout of the content (skeleton screens) instead of "Loading…".
+- **Stays in step across tabs and browsers:** Music Library, Playlists, a playlist page and Export History update on their own when the same account changes something elsewhere. Supabase Realtime sends the change live, and the page quietly reloads its data about a second later. When a tab is shown again or its window gets focus, it also reloads, to catch anything missed while the connection was down. Reloads wait while a dialog is open, a save is running or a song is being dragged. This needs Realtime turned on for `songs`, `playlists`, `playlist_songs` and `exports` (see [Create the database](#84-create-the-database)).
+
+- **Export Playlist:**
+  - Choose **Export Playlist** on a playlist page or in a playlist's ⋮ menu, check the details, and start. Format is a ZIP of MP3s, numbered in playlist order.
+  - A progress card in the bottom-right corner shows the percentage and stays visible while you move between pages. It can be collapsed and has **Cancel** and **Download** buttons. Reloading the page picks a running export back up.
+  - A song that can't be downloaded is skipped, with its reason recorded; the rest are still exported. A ZIP is only offered after it is fully written and checked.
+  - Limits (set in the database, `private.app_limits`): up to 100 songs per export and 300 songs per rolling 24 hours by default, and one running export per user.
+  - Missing FFmpeg, too little free disk space and a full disk are reported with a clear message.
+  - Finished ZIPs stay downloadable for `EXPORT_FILE_TTL_MINUTES` (default 60), then are deleted. Temporary audio is always deleted.
+- **Export History:** lists recent exports that produced a file, newest first, with the playlist name, date, song count (for example "8 of 10 · 2 skipped") and whether the ZIP is still available ("Ready until" a time, or "Expired").
+  - Search by playlist name.
+  - Each row has a **Download** button while the file is available. After it expires, the button becomes **Export again** if the playlist still exists.
+  - Expand a row to see its songs and why any were skipped.
+  - ⋮ menu: **Download** (until the file expires), **Export again**, and **Delete**.
+  - **Delete History** removes every finished export. Deleting also removes the ZIP. A running export is never deleted.
+  - History stores references only, so names come from your playlists and songs as they are now.
 
 ---
 
-## 3. Features
-
-### 3.1 Playlist Creation
-
-- Users can provide a custom playlist name.
-- Each successful import creates a new playlist record.
-- Playlist names do not need to be unique.
-- Each import accepts up to ten non-empty YouTube video links.
-- Blank lines are ignored.
-- Track ordering follows the order of submitted links.
-
-### 3.2 YouTube URL Validation
-
-The backend validates submitted URLs before attempting metadata extraction.
-
-Supported URL formats include:
-
-- Standard YouTube video URLs:
-  - `youtube.com/watch?v=VIDEO_ID`
-- Shortened URLs:
-  - `youtu.be/VIDEO_ID`
-- YouTube Shorts:
-  - `youtube.com/shorts/VIDEO_ID`
-- Embedded videos:
-  - `youtube.com/embed/VIDEO_ID`
-- YouTube Live video URLs:
-  - `youtube.com/live/VIDEO_ID`
-- YouTube Music video URLs:
-  - `music.youtube.com/watch?v=VIDEO_ID`
-
-The validator also supports HTTP/HTTPS links and canonicalizes accepted links into standard YouTube watch URLs.
-
-Non-YouTube links, malformed video IDs, unsupported paths, and playlist-only URLs are rejected.
-
-### 3.3 Video Metadata Retrieval
-
-The application uses yt-dlp to retrieve video metadata.
-
-Information stored includes:
-
-- YouTube video ID
-- Video title
-- Canonical source URL
-- Video duration
-
-The backend verifies that the retrieved video ID matches the submitted URL.
-
-Videos that cannot be verified or that fail the application's availability and duration checks are rejected.
-
-### 3.4 Playlist History
-
-- Previously created playlists are retrieved from MySQL.
-- Each playlist displays its name and track count.
-- Tracks are displayed in their original playlist order.
-- Multiple playlists can contain the same video.
-- Playlist history persists between application sessions.
-
-### 3.5 MP3 Conversion and ZIP Export
-
-Users can select a saved playlist and export its tracks.
-
-The export process:
-
-1. Retrieves the selected playlist and its tracks.
-2. Downloads authorized audio using yt-dlp.
-3. Converts the audio into MP3 format using FFmpeg.
-4. Assigns numbered filenames based on playlist order.
-5. Packages the MP3 files into a ZIP archive.
-6. Sends the archive to the browser for download.
-7. Cleans up temporary export files after the response is completed.
-
-The exported archive uses the following naming convention:
+## 3. How It Works
 
 ```text
-PlaylistName.zip
+   Browser (Vue)                    FastAPI backend                 Supabase
++------------------+            +--------------------+         +------------------+
+| Sign in (Google) |----------->|                    |         | Auth             |
+| Music Library    |  token     |  check token ------+-------->| /auth/v1/user    |
+| Import / Export  |----------->|  POST /imports     |         |                  |
+|                  |  links     |   |                |         | Postgres + RLS   |
+| polls progress   |<-----------+---+ background job |-------->| songs, batches,  |
+| (reads rows) ----+------------+-------------------------------->| import_items     |
++------------------+  own rows  |  yt-dlp (metadata) |         +------------------+
+                                +--------------------+
 ```
 
-Example archive contents:
+### Import flow
 
-```text
-Family Favorites.zip
-├── 01 - Track One.mp3
-├── 02 - Track Two.mp3
-└── 03 - Track Three.mp3
-```
+1. You paste links and click **Import**. The browser sends your login token and the links to `POST /imports`.
+2. The backend asks Supabase who the token belongs to. It never trusts a user ID sent in the request body.
+3. The backend checks each link's shape, then calls the database function `start_import` **as you** (with your login token). The function checks the link count, the daily quota, whether an import is already running, and which songs you already have.
+4. It records a batch and one row per link, and returns a **job key** for this batch. The backend replies `202 Accepted` with the batch ID.
+5. In the background, the backend fetches each link's metadata and saves the song with `record_import_item`, sending the job key (not your login token, which may expire). It updates that link's row as it goes.
+6. The browser reads the batch every second, showing the link currently in progress and the overall percentage.
 
-### 3.6 Export Status Indicator
+### Why the progress comes from the database
 
-The frontend displays an animated, indeterminate progress indicator while the backend processes an export.
+Each link's result is written to the database as soon as it's known. Because of that, a reload or a second device can show the same progress without any extra state in the backend.
 
-The indicator communicates that the export is ongoing. It does not represent an exact percentage of completion.
+### Export flow
+
+1. You click **Export Playlist**. The browser sends your login token and the playlist ID to `POST /exports`.
+2. The backend checks free disk space and FFmpeg, then calls the database function `start_export` **as you**. The function checks that the playlist is yours, the song count, the daily limit, and that you have no other export running.
+3. It records an `exports` row and one `export_items` row per song and returns a job key; the backend replies `202 Accepted`. Progress is saved with that key, so a long export keeps going even if your login token expires.
+4. In the background (a small thread pool, `MAX_CONCURRENT_EXPORTS` at a time), each song is downloaded with yt-dlp and converted to MP3 with FFmpeg, then everything is packed into a ZIP. The row's percentage is updated as it goes.
+5. The browser reads the `exports` row every second to update the progress card.
+6. When it finishes, **Download** asks `POST /exports/{id}/download-link` for a one-time link that works for 60 seconds. The browser downloads it like any file.
+7. A background sweeper deletes ZIPs after `EXPORT_FILE_TTL_MINUTES`. If YT-MP3 is closed mid-export, the backend remembers the job's key in `backend/.jobs.json` and marks it failed ("interrupted") when it starts again. A job left "running" far too long (an hour for imports, six for exports) is closed automatically when that person starts a new one.
+
+### Playlist flow
+
+Playlists don't go through the backend. The browser reads and writes them directly in Supabase, and RLS makes sure you can only touch your own playlists.
+
+- Creating, renaming, deleting playlists and removing songs are plain table writes.
+- Adding songs and reordering use two database functions, `add_songs_to_playlist` and `reorder_playlist_songs`. Each runs as one transaction, so positions stay numbered 1 to n with no gaps or duplicates.
+- Reordering is optimistic: the list changes on screen at once, then one request saves it. Several quick moves are merged into a single save of the newest order.
+- On the playlist page, every change to the song list (add, remove, reorder) goes through one queue, so a slow request can never overtake a newer one.
+- If a save fails because the playlist was changed somewhere else, the page reloads it and says so.
+
+### Keeping pages in step
+
+Music Library, Playlists, a playlist page and Export History load their data once, then keep it current in two ways (`useLiveRefresh.js`):
+
+- **Live:** each page subscribes to Supabase Realtime for the tables it shows. When one changes, the page reloads its data about 0.4 seconds later; a burst of changes causes one reload. Export progress updates are ignored, so only a new, finished or deleted export counts.
+- **Catch-up:** when a tab is shown again, its window gets focus, or the live connection comes back, the page reloads. This covers changes missed while a laptop slept or the connection dropped.
+
+Reloads are quiet: no loading placeholders, ticks are kept, and the library stays on the same page. They wait while a dialog is open, a save or delete is running, or a song is being dragged, and a hidden tab waits until it's shown.
+
+Import and export progress still come from polling once a second (see above).
 
 ---
 
@@ -171,686 +171,527 @@ The indicator communicates that the export is ongoing. It does not represent an 
 
 ### Frontend
 
+Styling uses Tailwind CSS, with no component library. Notes for contributors:
+
+- Put Tailwind classes in the template. Avoid adding `<style>` blocks unless a value can't be expressed with utilities, such as a keyframe animation.
+- Colours come from the `--c-*` variables defined on `.app-shell` in `src/assets/app.css`, exposed as Tailwind colours such as `bg-surface`, `text-muted` and `border-border`. Changing a variable updates every component that uses it. A new colour gets a new `--c-*` variable and a matching `@theme inline` entry.
+- The shared `app-*` classes (`app-btn`, `app-alert`, `app-card`, `app-page`, and so on) are kept as Tailwind component classes for buttons, alerts, cards and page titles.
+- Tailwind's base reset (Preflight) is not enabled yet, so element defaults such as list bullets and heading margins still come from `style.css` and the browser.
+- Class names are written out in full in the source, because Tailwind only generates classes it can find as complete strings.
+- Animations change only `transform`, `translate`, `scale`, `rotate` or `opacity`, use CSS rather than JavaScript timers, and have `motion-reduce:` variants that stop the movement. In Tailwind v4, `translate-*` and `scale-*` set the separate `translate` and `scale` properties, so list those in `transition-[…]` or use `transition-transform`.
+- Screen-size variants are `phone:` (up to 640px), `mobile:` (up to 768px) and `desktop:` (769px and up), defined in `app.css`.
+
 | Technology | Purpose |
 |---|---|
-| Vue 3 | Frontend framework |
-| JavaScript | Frontend application logic |
-| Vite | Development server and build tool |
-| HTML | Application structure |
-| CSS | Application styling |
-| Fetch API | Communication with the backend |
+| Vue 3 (`<script setup>`) | UI framework |
+| Vue Router 4 | Routing and the sign-in route guard |
+| Vite 8 | Development server and build |
+| supabase-js v2 | Google sign-in, reading data and writing playlists under RLS |
+| vue-draggable-plus | Drag-and-drop reordering of playlist songs |
+| Tailwind CSS 4 (`@tailwindcss/vite`) | Styling: utility classes in the templates, with the app's colours as theme tokens |
 
 ### Backend
 
 | Technology | Purpose |
 |---|---|
-| Python | Backend programming language |
-| FastAPI | REST API framework |
+| Python | Backend language |
+| FastAPI | REST API |
 | Uvicorn | ASGI server |
-| SQLAlchemy | Object-relational mapping |
-| PyMySQL | MySQL database driver |
-| Pydantic | Request and response validation |
-| python-dotenv | Environment variable configuration |
-| yt-dlp | YouTube metadata retrieval and authorized media downloading |
-| FFmpeg | Audio extraction and MP3 conversion |
+| Pydantic | Request validation |
+| httpx | Calls to Supabase Auth and the Supabase REST API |
+| python-dotenv | Loads `backend/.env` |
+| yt-dlp | Reads video metadata and downloads audio for exports |
+| FFmpeg | Converts audio to MP3 for exports |
+| Node.js | JavaScript runtime that yt-dlp uses for some YouTube lookups |
+| ThreadPoolExecutor | Runs export jobs in the background |
 
-### Database
+### Data and Auth
 
 | Technology | Purpose |
 |---|---|
-| MySQL Server 8.0 | Relational database |
-| MySQL Workbench | Database administration and query execution |
+| Supabase Postgres | Database |
+| Supabase Auth (Google OAuth) | Sign-in |
+| Supabase Realtime | Tells open pages when their data changed elsewhere |
+| Row-level security | Keeps each user's rows private |
 
 ### Testing
 
 | Technology | Purpose |
 |---|---|
-| pytest | Backend unit testing |
-| httpx | HTTP client dependency for API testing |
+| pytest | Backend tests |
+| `npm run build` | Frontend compile check |
 
 ---
 
-## 5. System Architecture
-
-The application follows a simple frontend-backend architecture.
+## 5. Project Structure
 
 ```text
-+---------------------------------------+
-|             Vue Frontend              |
-|                                       |
-|  - Playlist Name Input                |
-|  - YouTube Link Input                 |
-|  - Import Button                      |
-|  - Playlist History                   |
-|  - Playlist Selector                  |
-|  - Export Button                      |
-|  - Export Status Indicator            |
-+-------------------+-------------------+
-                    |
-                    | HTTP Requests
-                    | JSON / ZIP Response
-                    v
-+---------------------------------------+
-|             FastAPI Backend           |
-|                                       |
-|  - Request Validation                 |
-|  - YouTube URL Validation             |
-|  - Metadata Retrieval                 |
-|  - Playlist Management                |
-|  - Database Operations                |
-|  - Export Processing                  |
-+----------+----------------------------+
-           |
-           +----------------------+
-           |                      |
-           v                      v
-+----------------------+  +----------------------+
-|     MySQL Database   |  |   yt-dlp + FFmpeg    |
-|                      |  |                      |
-| - Playlists          |  | - Metadata Retrieval |
-| - Songs              |  | - Audio Download     |
-| - Playlist Songs     |  | - MP3 Conversion     |
-+----------------------+  +----------+-----------+
-                                    |
-                                    v
-                           +------------------+
-                           |    ZIP Archive   |
-                           +------------------+
-                                    |
-                                    v
-                           +------------------+
-                           | Browser Download |
-                           +------------------+
-```
-
-### Import Workflow
-
-1. The user enters a playlist name and YouTube video links.
-2. Vue sends an HTTP POST request to FastAPI.
-3. FastAPI validates the playlist name and submitted links.
-4. The backend checks for duplicate video IDs within the submission.
-5. yt-dlp retrieves and verifies metadata for each unique video.
-6. If verification succeeds for every submitted video, the backend begins a database transaction.
-7. The playlist, required song records, and playlist-song associations are saved.
-8. FastAPI returns the import result.
-9. Vue retrieves the updated playlist history and displays the new playlist.
-
-The database transaction ensures that failed imports do not leave partially created playlists or associations.
-
-### Export Workflow
-
-1. The user selects a saved playlist.
-2. Vue sends its playlist ID to FastAPI.
-3. FastAPI retrieves the playlist and its associated tracks from MySQL.
-4. yt-dlp downloads the authorized audio for each track.
-5. FFmpeg converts the downloaded audio into MP3 format.
-6. The backend creates a ZIP archive containing the numbered MP3 files.
-7. FastAPI returns the ZIP archive as a file response.
-8. The browser downloads the archive.
-9. Temporary export files are cleaned up after the response is sent.
-
----
-
-## 6. Project Structure
-
-The project is organized into frontend, backend, and database directories.
-
-```text
-128-ytmp3/
+128-/
+├── Setup YT-MP3.bat                Windows: one-time setup (runs scripts/windows/setup.ps1)
+├── Start YT-MP3.bat                Windows: starts the app (runs scripts/windows/start.ps1)
+├── INSTALL.md                      How to install YT-MP3 on a family computer
+├── supabase-public.env             The project's two public Supabase values (read by Setup)
+├── scripts/windows/                Setup and start scripts (PowerShell)
 │
-├── src/
-│   ├── api/
-│   │   ├── errors.js
-│   │   ├── httpApi.js
-│   │   ├── index.js
-│   │   └── mockApi.js
-│   │
-│   ├── components/
-│   │   ├── ExportButton.vue
-│   │   ├── ImportButton.vue
-│   │   ├── ImportError.vue
-│   │   ├── ImportStatus.vue
-│   │   ├── LinkTextbox.vue
-│   │   ├── PlaylistHistory.vue
-│   │   └── PlaylistNameInput.vue
-│   │
-│   ├── composables/
-│   │   └── useLinks.js
-│   │
-│   └── App.vue
+├── database/
+│   ├── schema.sql                  Full database schema, RLS, triggers, Realtime and job functions
+│   └── upgrade-01-no-secret-key.sql  Adds the job functions to an existing database
 │
 ├── backend/
 │   ├── app/
-│   │   ├── __init__.py
-│   │   ├── main.py
-│   │   ├── config.py
-│   │   ├── database.py
-│   │   ├── models.py
-│   │   ├── schemas.py
-│   │   ├── youtube.py
-│   │   ├── metadata.py
-│   │   ├── ytdlp_opts.py
-│   │   ├── names.py
-│   │   └── exporter.py
-│   │
-│   ├── tests/
-│   │   └── test_youtube.py
-│   │
-│   ├── .env
-│   ├── .env.example
-│   ├── requirements.txt
-│   └── test_youtube_metadata.py
+│   │   ├── main.py                 FastAPI app and routes (/health, /imports, /exports)
+│   │   ├── auth.py                 Verifies login tokens with Supabase
+│   │   ├── importer.py             Import logic: validation, quota, background work
+│   │   ├── supabase_store.py       Database calls: as the signed-in user, or with a job key
+│   │   ├── jobs.py                 Keys of running jobs (backend/.jobs.json)
+│   │   ├── config.py               Settings loaded from backend/.env
+│   │   ├── errors.py               One error format for all API errors
+│   │   ├── schemas.py              Request and response models
+│   │   ├── youtube.py              Link validation (carried over from the POC)
+│   │   ├── metadata.py             yt-dlp metadata checks (carried over from the POC)
+│   │   ├── ytdlp_opts.py           yt-dlp options (carried over from the POC)
+│   │   ├── names.py                Safe file names (used by export)
+│   │   ├── frontend.py             Serves the built app from the same address (installed app)
+│   │   └── exports/                Playlist export
+│   │       ├── service.py          Runs an export job, limits, download links, delete
+│   │       ├── audio.py            Song -> MP3 (yt-dlp + FFmpeg)
+│   │       ├── packager.py         MP3s -> verified ZIP
+│   │       └── workspace.py        Temporary folders and expiry sweeper
+│   ├── tests/                      pytest suite
+│   ├── .env.example                Template for backend/.env
+│   └── requirements.txt
 │
-├── database/
-│   └── schema.sql
+├── src/
+│   ├── main.js                     App entry point
+│   ├── App.vue                     Root component (redirects on sign-out)
+│   ├── router/index.js             Routes and the sign-in guard
+│   ├── lib/
+│   │   ├── supabase.js             Supabase client
+│   │   └── format.js               Dates, durations, links and "3 songs"-style counts
+│   ├── composables/
+│   │   ├── useAuth.js              Session state and sign-in/out
+│   │   ├── useSignOut.js           Log out with a short delay, then reload on the landing page
+│   │   ├── useMusicLibrary.js      Loads and deletes songs
+│   │   ├── useSongSearch.js        Debounced search
+│   │   ├── useLiveRefresh.js       Live updates plus reload-on-return, shared by the list pages
+│   │   ├── useSongSelection.js     Row selection
+│   │   ├── usePagination.js        Splits a loaded list into pages of 20
+│   │   ├── useImport.js            Import state and progress polling
+│   │   ├── usePlaylists.js         Loads and deletes playlists
+│   │   ├── usePlaylistDetail.js    One playlist: edit, add, remove, reorder
+│   │   ├── useAddToPlaylist.js     Library's "Add to Playlist" popup
+│   │   ├── useExportJob.js         Running export: start, progress, cancel, download
+│   │   └── useSongPicker.js        Playlist page's "Add Song" popup
+│   ├── services/
+│   │   ├── musicLibraryService.js  Song queries (Supabase)
+│   │   ├── playlistService.js      Playlist queries and writes (Supabase)
+│   │   ├── playlistRules.js        Name/description limits and checks
+│   │   ├── importService.js        Calls POST /imports and reads batches
+│   │   ├── exportService.js        Export calls, history, download, delete
+│   │   └── apiError.js             Error type for backend calls
+│   ├── components/
+│   │   ├── layout/                 Sidebar, account menu, app shell, log-out overlay
+│   │   ├── library/                Summary cards, song table, empty state, delete dialog
+│   │   ├── import/                 Links box, progress bar, results
+│   │   ├── playlists/              Playlist table, song list, dialogs
+│   │   ├── export/                 Export popup, progress card, delete dialog
+│   │   └── ui/                     Shared dialog, page header, list card, selection bar, row menu,
+│   │                               song thumbnail, progress bar, loading skeleton, pager
+│   ├── views/
+│   │   ├── LandingView.vue         Sign-in page
+│   │   ├── MusicLibraryView.vue
+│   │   ├── ImportMusicView.vue
+│   │   ├── PlaylistsView.vue       List of playlists
+│   │   ├── PlaylistNewView.vue     Add Playlist form
+│   │   ├── PlaylistDetailView.vue  One playlist and its songs
+│   │   └── ExportHistoryView.vue   Past exports, download, delete
+│   ├── assets/
+│   │   ├── app.css                 Tailwind setup, colour tokens, animations and shared app-* classes
+│   │   └── brand/                  Logo, icon and the Google "G"
+│   └── style.css                   Global base styles (dark page background, font defaults)
 │
-├── public/
 ├── package.json
-├── package-lock.json
 ├── vite.config.js
-├── index.html
-├── .gitignore
 └── README.md
 ```
 
-**Note:** The `.env` file and virtual environment are local configuration files and should not be committed to the repository. The `mockApi.js` file is retained as a reference implementation; the active frontend API uses `httpApi.js`.
 
 ---
 
-## 7. Database Design
+## 6. Database
 
-The prototype uses three relational tables.
+The schema is in `database/schema.sql`. It creates these tables. Every table has RLS turned on.
 
-### 7.1 `playlists`
+| Table | Purpose | Who can read | Who can write |
+|---|---|---|---|
+| `profiles` | One row per user (name, email). Created automatically at first sign-in. | Own row | Own display name |
+| `songs` | Your songs: link, title, duration. One copy per user per video. | Own rows | Backend only (delete: own rows) |
+| `playlists` | Playlists: name and optional description. Private to the user who created them. | Own rows | Own rows (update: name and description only) |
+| `playlist_songs` | Which songs are in which playlist, and in what order. | Own playlists | Own playlists (update: position only) |
+| `import_batches` | One row per import: status and link count. | Own rows | Backend only |
+| `import_items` | One row per link in an import: its result and any error. | Own rows | Backend only |
+| `exports` | One row per export: playlist, status, percent, file expiry. | Own rows | Backend only |
+| `export_items` | One row per song in an export: its position, result and any skip reason. | Own rows | Backend only |
 
-Stores playlist information.
+Constraints worth knowing:
 
-| Column | Description |
-|---|---|
-| `playlist_id` | Primary key |
-| `name` | Playlist name |
-| `created_at` | Playlist creation timestamp |
+- Each user can have a given video only once in `songs`.
+- Each import can have 1 to 10 links.
+- A user can have only one active export at a time (a partial unique index).
+- Export history stores references only (which playlist, which song at which position), so names are read from `playlists` and `songs`.
+- Playlist positions are unique per playlist. The check is deferred, so a reorder can swap positions inside one transaction.
+- A playlist description can be at most 500 characters.
+- A playlist's `updated_at` changes whenever its songs are added, removed or reordered.
 
-### 7.2 `songs`
+**Upgrading from Milestone 3:** run section 7 of `database/schema.sql` (the `exports` and `export_items` tables) in the Supabase SQL Editor.
 
-Stores unique YouTube video information.
-
-| Column | Description |
-|---|---|
-| `song_id` | Primary key |
-| `video_id` | Unique YouTube video ID |
-| `source_url` | Canonical YouTube URL |
-| `title` | Video title |
-| `duration_seconds` | Video duration |
-| `date_added` | Record creation timestamp |
-
-The `video_id` column is unique, allowing the same song record to be reused across multiple playlists.
-
-### 7.3 `playlist_songs`
-
-Associates songs with playlists and preserves their ordering.
-
-| Column | Description |
-|---|---|
-| `playlist_song_id` | Primary key |
-| `playlist_id` | Foreign key referencing `playlists` |
-| `song_id` | Foreign key referencing `songs` |
-| `position` | Track position within the playlist |
-| `added_at` | Association creation timestamp |
-
-### Relationships
-
-```text
-playlists 1 -------- M playlist_songs M -------- 1 songs
-```
-
-This structure allows:
-
-- One playlist to contain multiple songs.
-- One song to belong to multiple playlists.
-- The same video to be reused without creating duplicate song records.
-- Each playlist to maintain its own track ordering.
-
-### Database Creation
-
-Create the database using MySQL Workbench:
+**Upgrading from Milestone 2:** if your database was created from the older schema, add the new column and permission before using playlists:
 
 ```sql
-CREATE DATABASE ytmp3_beta
-CHARACTER SET utf8mb4
-COLLATE utf8mb4_unicode_ci;
+alter table public.playlists
+    add column description text check (description is null or length(description) <= 500);
+grant update (name, description) on public.playlists to authenticated;
 ```
 
-After creating the database, execute the SQL statements in:
+The schema also defines two playlist functions the browser calls through `supabase.rpc`: `add_songs_to_playlist(p_playlist_id, p_song_ids)` appends songs to the end of a playlist, skips ones already in it, and returns how many were added; `reorder_playlist_songs(p_playlist_id, p_song_ids)` renumbers every song 1 to n in one transaction.
 
-```text
-database/schema.sql
-```
+**No secret key outside Supabase (section 10 of the schema).** The backend runs on each family computer, so it must not hold the secret key, which bypasses row-level security for every user. Instead:
 
-This creates the required tables and relationships.
+- Songs, import rows and export rows are written **only through database functions**. Users can't insert or update those tables directly.
+- `start_import` and `start_export` are called with the user's own login token. They enforce the rules (one job at a time, the limits, ownership) for `auth.uid()` only.
+- They return a random **job key** (only its SHA-256 hash is stored, in `private.job_keys`). `record_import_item`, `finish_import`, `update_export_job`, `update_export_item_job`, `skip_pending_export_items_job` and `interrupt_job` accept that key instead of a login token. A key can only touch its own job and stops working when the job ends.
+- Users can delete their own finished exports directly (Export History).
+- The limits are rows in `private.app_limits`, the same for everyone. For example: `update private.app_limits set value = 200 where name = 'daily_import_links';`
+- Errors use SQLSTATE `PTxxx`, which PostgREST returns as HTTP status `xxx`, with a message the app shows as is.
+
+The worst a stolen computer (or a curious family member) can do is act as the person signed in on it, on their own data. The trade-off: someone with technical skill could add songs with made-up titles to their *own* library.
+
+**Upgrading an existing database:** run `database/upgrade-01-no-secret-key.sql` once in the SQL Editor. It's safe to run again, and the old backend keeps working after it, so run it before updating the computers. Then delete `SUPABASE_SECRET_KEY` from every `backend/.env` (the Windows Setup does this). Consider creating a new secret key in Supabase and deleting the old one, since copies of it existed outside Supabase.
 
 ---
 
-## 8. Requirements and Prerequisites
+## 7. Prerequisites
 
-Before running the application, install the following:
-
-| Requirement | Purpose |
+| Requirement | Notes |
 |---|---|
-| Python 3.15.2 | Backend runtime used during prototype development |
-| Node.js | Frontend development environment |
-| npm | Frontend package management |
-| MySQL Server 8.0 | Database server |
-| MySQL Workbench | Database administration |
-| FFmpeg | Audio conversion |
-| Git | Version control |
-
-The frontend package configuration requires Node.js `^22.18.0` or `>=24.12.0`.
-
-FFmpeg must be installed separately and accessible through the system PATH.
-
-yt-dlp may also use Node.js as its JavaScript runtime for supported YouTube extraction operations.
+| Node.js | `^22.18.0` or `>=24.12.0` (set in `package.json`) |
+| npm | Comes with Node.js |
+| Python | 3.13 (the version used for testing) |
+| pip | Comes with Python |
+| Git | To clone the repository |
+| Supabase account | Free tier is enough |
+| Google Cloud project | Needed to create the Google OAuth client for sign-in |
+| FFmpeg | Needed for export. Must be on your PATH (check with `where ffmpeg`, then restart your terminal). Not needed for import. |
 
 ---
 
-## 9. Installation and Configuration
+## 8. Installation and Configuration
 
-### 9.1 Clone the Repository
+### 8.1 Clone the repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/128-ytmp3.git
-cd 128-ytmp3
+git clone https://github.com/AARB2006/128-.git
+cd 128-
 ```
 
-Replace `YOUR_USERNAME` with the repository owner's GitHub username.
+### 8.2 Create the Supabase project
 
-### 9.2 Install Frontend Dependencies
+1. Go to <https://supabase.com>, create a project, and note the **Project URL**.
+2. In **Settings → API Keys**, copy:
+   - the **Publishable key** (`sb_publishable_...`), which is safe to use in the browser and the backend.
 
-From the project root:
+   YT-MP3 needs no secret key. Keep the project's secret key in the Supabase dashboard only.
+
+### 8.3 Set up Google sign-in
+
+1. **Google Cloud Console:** under **APIs & Services → Credentials**, create an **OAuth client ID** of type **Web application**. Under **Authorized redirect URIs**, add the callback URL shown on Supabase's Google provider page. It looks like `https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback`.
+2. **Supabase:** go to **Authentication → Providers → Google**, turn it on, and paste the Google **Client ID** and **Client secret**. Save.
+3. **Supabase:** go to **Authentication → URL Configuration → Redirect URLs** and add both addresses: the first for development, the second for the installed app.
+   ```text
+   http://localhost:5173/**
+   http://localhost:8000/**
+   ```
+   If you open the app at another address or port, add that address too.
+
+### 8.4 Create the database
+
+1. In Supabase, open **SQL Editor**, paste the whole contents of `database/schema.sql`, and run it.
+2. Run it once on a new project. If you get an error saying a trigger or table already exists, the schema is already there.
+3. The schema also turns on live updates (Realtime), so open tabs and computers stay in step. Row-level security still applies, so each user only receives their own new and changed rows. If your database was created before this was added to the file, run this once in the SQL Editor:
+
+   ```sql
+   alter publication supabase_realtime add table
+     public.songs, public.playlists, public.playlist_songs, public.exports;
+   ```
+
+   If it says a table is already a member of the publication, live updates are already on for it.
+4. Under **Authentication → Sign In / Providers**, keep only **Google** turned on. The app has no email sign-in, so leaving **Email** off removes a way in that nobody uses.
+
+### 8.5 Configure the frontend
+
+Create a file named `.env.local` in the **repo root** (next to `package.json`) with these values:
+
+```env
+VITE_SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_xxxxxxxxxxxxxxxx
+
+# Optional: where the backend runs. This is the default.
+VITE_API_BASE_URL=http://127.0.0.1:8000
+```
+
+These values are public by design. Access control comes from RLS.
+
+Install the frontend packages from the repo root:
 
 ```bash
 npm install
 ```
 
-### 9.3 Set Up the Python Virtual Environment
+### 8.6 Configure and install the backend
 
-Navigate to the backend directory:
-
-```bash
-cd backend
-```
-
-Create a virtual environment:
-
-```bash
-python -m venv .venv
-```
-
-Activate it on Windows Command Prompt:
+Create the virtual environment from the `backend` folder:
 
 ```cmd
-.venv\Scripts\activate.bat
-```
-
-For PowerShell:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-Install the backend dependencies:
-
-```bash
+cd backend
+python -m venv .venv
+.venv\Scripts\activate
 python -m pip install -r requirements.txt
 ```
 
-### 9.4 Configure MySQL
+On Mac or Linux, use `source .venv/bin/activate` instead of the activate line.
 
-1. Start MySQL Server.
-2. Open MySQL Workbench.
-3. Create the `ytmp3_beta` database.
-4. Execute the SQL statements in `database/schema.sql`.
-
-### 9.5 Configure Environment Variables
-
-Create a local `.env` file inside the `backend/` directory.
-
-Copy the contents of `.env.example`:
+Create `backend/.env` by copying `backend/.env.example`. Then fill in the Supabase values:
 
 ```env
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_NAME=ytmp3_beta
-DB_USER=root
-DB_PASSWORD=YOUR_MYSQL_PASSWORD
+SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_xxxxxxxxxxxxxxxx
 
 MAX_VIDEO_SECONDS=1800
 JS_RUNTIME=node
+
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+
+# Export (optional; these are the defaults)
+MAX_CONCURRENT_EXPORTS=2
+EXPORT_FILE_TTL_MINUTES=60
+EXPORT_MIN_FREE_MB=1024
+# EXPORT_DIR=   (folder for temporary audio and ZIPs; defaults to the system temp folder)
 ```
 
-Replace `YOUR_MYSQL_PASSWORD` with your actual MySQL password.
+Important:
 
-If the local MySQL root account has no password, leave the value empty:
-
-```env
-DB_PASSWORD=
-```
-
-**Important:** Never commit your actual `.env` file. It contains database credentials.
+- **No secret key.** `backend/.env` holds only public values. Never add a secret key (`sb_secret_...`) to it, to `.env.local`, to `supabase-public.env` or to any `VITE_` variable.
+- `supabase-public.env` (in the repository root) holds the same two public values, so the Windows Setup asks nothing. Because the repository is public, limit Google sign-in to your family (INSTALL.md, "Once per Supabase project").
+- `.env` and `.env.local` are git-ignored. Don't remove that rule.
+- The backend reads `.env` only when it starts. Restart it after any change.
+- Keep the backend on `--host 127.0.0.1` (section 9; the Windows start script does this). That makes it reachable only from the same computer, not from other devices on the network.
+- `FRONTEND_DIST_DIR` (optional): a folder with the built frontend (`dist`). When set, the backend also serves the app, so everything runs from one address. The Windows start script sets it; leave it unset in development.
+- `requirements.txt` pins exact versions, except yt-dlp, which has a minimum. Update yt-dlp regularly with `python -m pip install -U "yt-dlp[default]"`, because YouTube changes often.
 
 ---
 
-## 10. Running the Application
+## 9. Running the Application
 
-The frontend and backend must run simultaneously in separate terminals.
+**On a family computer,** use the installed app instead: see [INSTALL.md](INSTALL.md). Setup installs everything; the **YT-MP3** desktop shortcut starts it.
 
-### Terminal 1: Start the Backend
+For development, run the backend and frontend in two separate terminals.
 
-Navigate to the backend directory:
+### Terminal 1: backend
 
 ```cmd
 cd backend
+.venv\Scripts\activate
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Activate the virtual environment:
+Check it's running by opening <http://127.0.0.1:8000/health>. It should show `{"status":"ok"}`.
 
-```cmd
-.venv\Scripts\activate.bat
-```
+Avoid `--reload` and multiple workers while testing. Restarting the server during an import or export marks it as failed, by design. On startup the backend warns "FFmpeg was not found" if exports can't run.
 
-Start the FastAPI development server:
-
-```cmd
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-The backend will be accessible at:
-
-```text
-http://127.0.0.1:8000
-```
-
-API documentation:
-
-```text
-http://127.0.0.1:8000/docs
-```
-
-Health check:
-
-```text
-http://127.0.0.1:8000/health
-```
-
-### Terminal 2: Start the Frontend
-
-Navigate to the project root:
-
-```cmd
-cd 128-ytmp3
-```
-
-Start the Vite development server:
+### Terminal 2: frontend
 
 ```bash
 npm run dev
 ```
 
-Vite will display the local frontend address, typically:
+Open <http://localhost:5173> in your browser. Use `localhost` or `127.0.0.1` exactly as shown, because the backend only accepts those origins by default.
 
-```text
-http://localhost:5173
+Press `Ctrl + C` in either terminal to stop it.
+
+### Like the installed app (one address)
+
+To check the production build the way family computers run it, build with the same-address setting and let the backend serve it (Windows `cmd`):
+
+```cmd
+set VITE_API_BASE_URL=/
+npm run build
+set VITE_API_BASE_URL=
+cd backend
+.venv\Scripts\activate
+set FRONTEND_DIST_DIR=..\dist
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open that address in your browser.
-
-### Stopping the Servers
-
-Press `CTRL + C` in the corresponding terminal to stop either server.
+Then open <http://localhost:8000>. `VITE_API_BASE_URL=/` makes the app call the address it was opened from, so no CORS setting is involved.
 
 ---
 
-## 11. Using the Application
+## 10. Using the Application
 
-### 11.1 Create a Playlist
+1. **Sign in:** click **Continue with Google**. Your profile is created on first sign-in.
+2. **Music Library:** your songs appear here, with totals at the top. Use **Previous** / **Next** at the bottom to move between pages of 20 and the search box to filter. Tick songs, then click **Delete** to remove them (after a confirmation).
+3. **Import Music:** click **Import Music**, paste up to 10 YouTube links (one per line), and click **Import**.
+   - The bar shows progress. When it finishes, the summary shows what was added and what failed.
+   - Failed links stay in the box. Fix them and import again.
+   - Duplicates (songs you already have, or repeated links) are skipped.
+4. **Add songs to a playlist from the library:** tick songs in **Music Library** and click **Add to Playlist**, then choose the playlist.
+5. **Playlists:**
+   - Click **Add Playlist**, enter a name (and a description if you like), and save.
+   - Click a playlist's name to open it. Use **Add Song** to pick songs from your library.
+   - Drag rows, or use **Move up** / **Move down** in the row menu, to change the order. It saves on its own.
+   - Click the name or description at the top to edit it.
+   - Tick songs and click **Remove Songs** (or use **Delete song** in a row's ⋮ menu) to take them out of the playlist, or click **Delete Playlist** to delete the whole playlist. Your library isn't affected either way.
+6. **Export a playlist:** open a playlist (or use its ⋮ menu in the list), click **Export Playlist**, and confirm. Watch the progress card, then click **Download** when it's ready.
+7. **Export History:** download a recent export again, export the playlist again, or delete exports (one at a time or with **Delete History**).
+8. **Log out:** click your name and email at the bottom of the sidebar, then choose **Log out**.
 
-1. Open the application in your browser.
-2. Enter a playlist name.
-3. Paste YouTube video links into the link textbox.
-4. Separate each link using a new line.
-5. Make sure the number of non-empty links does not exceed ten.
-6. Click **Import**.
-
-The application validates the links and retrieves their metadata before saving the playlist.
-
-### 11.2 View Playlist History
-
-Successfully created playlists appear in the playlist history panel.
-
-Each entry displays:
-
-- Playlist name
-- Number of tracks
-- Track titles
-- Track positions
-- Canonical YouTube URLs
-
-### 11.3 Export a Playlist
-
-1. Select a saved playlist from the export dropdown.
-2. Click **Export**.
-3. Wait while the backend downloads and converts the tracks.
-4. Observe the export status indicator.
-5. Once processing finishes, the browser downloads the ZIP archive.
-
-Extract the ZIP archive to access the numbered MP3 files.
+On a phone, use the menu button at the top to open the sidebar.
 
 ---
 
-## 12. API Endpoints
+## 11. Backend API
 
-The FastAPI backend currently provides the following endpoints.
+Playlists don't use the backend; the browser talks to Supabase directly (see [Playlist flow](#playlist-flow)).
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/health` | Checks whether the backend is running |
-| GET | `/playlists` | Retrieves saved playlists and their tracks |
-| POST | `/playlists` | Creates a new playlist from submitted links |
-| POST | `/playlists/{playlist_id}/export` | Exports a selected playlist as a ZIP archive |
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| GET | `/health` | None | Checks the server is running |
+| POST | `/imports` | Bearer token | Starts an import and returns its batch ID |
+| POST | `/exports` | Bearer token | Starts a playlist export (`{playlist_id, format: "zip"}`) and returns its export ID |
+| POST | `/exports/{id}/cancel` | Bearer token | Cancels a running export |
+| POST | `/exports/{id}/download-link` | Bearer token | Returns a link that works for 60 seconds (410 if the file expired) |
+| GET | `/exports/download/{token}` | Link token | Downloads the ZIP |
+| DELETE | `/exports/{id}` | Bearer token | Deletes one finished export and its ZIP (404 if missing, 409 if still running) |
+| DELETE | `/exports` | Bearer token | Deletes all finished exports; returns `{"deleted": n}` |
 
-### 12.1 Health Check
+### `POST /imports`
 
-```http
-GET /health
-```
-
-Example response:
-
-```json
-{
-  "status": "ok"
-}
-```
-
-### 12.2 Retrieve Playlists
+Headers:
 
 ```http
-GET /playlists
-```
-
-Returns saved playlists, their tracks, and the maximum number of links allowed per import.
-
-### 12.3 Create a Playlist
-
-```http
-POST /playlists
+Authorization: Bearer <your Supabase access token>
 Content-Type: application/json
 ```
 
-Example request:
+Body:
 
 ```json
 {
-  "name": "Family Favorites",
   "urls": [
-    "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtu.be/9bZkp7q19f0"
   ]
 }
 ```
 
-A successful request returns the new playlist ID, track count, imported tracks, and any skipped duplicates.
+Successful response (`202 Accepted`):
 
-### 12.4 Export a Playlist
-
-```http
-POST /playlists/1/export
+```json
+{
+  "batch_id": "5b1d2c3e-...",
+  "total_links": 2
+}
 ```
 
-The endpoint receives a playlist ID and returns a ZIP archive containing the converted MP3 files.
+The import runs in the background. Progress is read from Supabase, not from this endpoint.
 
-Interactive API documentation is available through:
+Possible errors. All use the same shape: `{"detail": {"message": "...", "problems": []}}`.
 
-```text
-http://127.0.0.1:8000/docs
-```
+| Status | When |
+|---|---|
+| 401 | Missing, invalid or expired token |
+| 409 | Another import is still running (the message comes from the database) |
+| 422 | No links, or more than 10 |
+| 429 | Daily quota reached |
+| 503 | Backend not configured, or Supabase unreachable |
+
+The interactive API docs are at <http://127.0.0.1:8000/docs>.
+
+Export progress is read from the `exports` row in Supabase, like imports. Export errors use the same error shape.
+
+The POC endpoints (`GET /playlists`, `POST /playlists`, `POST /playlists/{id}/export`) were removed in this version.
 
 ---
 
-## 13. Testing
+## 12. Testing
 
-The backend includes automated tests for YouTube URL validation.
+### Backend
 
-Run the tests from the `backend/` directory with the virtual environment activated:
+From the `backend` folder, with the virtual environment active:
 
 ```bash
-python -m pytest tests/test_youtube.py -v
+python -m pytest -q
 ```
 
-The validation tests cover:
+The suite covers:
 
-- Standard YouTube video URLs.
-- Shortened YouTube URLs.
-- Shorts, embed, and live URLs.
-- YouTube Music URLs.
-- URLs with additional query parameters.
-- Invalid and unsupported URLs.
-- Non-YouTube domains.
-- Lookalike domains.
-- Malformed video IDs.
-- Canonical URL generation.
+- Import rules: blank lines, the 10-link limit, duplicates, and the database's answers (daily quota, one import at a time) passed on as they are.
+- Partial failure: one bad video doesn't cancel the others, and the batch is marked `partial`.
+- Supabase calls: user calls send the login token, job calls send only the job key (no token, no secret key), keys are retired when a job ends, and jobs cut off by closing YT-MP3 are marked interrupted on the next start.
+- Authentication: missing, rejected and unreachable token checks.
+- Export rules: limits, ownership, skipped songs, ZIP verification, cleanup of temporary files, download links, cancel, and deleting history.
+- Export file names, including song titles that contain `%`.
+- The URL validator from the POC, and that Shorts links are imported like any other video.
+- The installed app: the backend serves the built app without hiding any API route, and no request (including `../` tricks) can read a file outside `dist`.
 
-The prototype's URL validation test suite passed all 16 test cases during development.
+These tests use fake Supabase and yt-dlp stand-ins, so they run without internet access.
 
-Metadata extraction and ZIP export were also manually verified using accessible test videos.
+### Frontend
 
----
+From the repo root:
 
-## 14. Current Limitations
+```bash
+npm run build
+```
 
-This project is intentionally limited to a local proof of concept.
-
-The following limitations are present in the current implementation:
-
-### Application and Users
-
-- No user registration or authentication.
-- No individual user ownership of playlists.
-- No playlist editing or deletion interface.
-- No playlist sharing functionality.
-
-### Import and Metadata
-
-- A maximum of ten non-empty links per import.
-- Metadata retrieval is performed sequentially.
-- A failed video verification causes the entire import to fail.
-- The configured maximum video duration is 30 minutes.
-- Duplicate video IDs within one import are skipped.
-- Existing song records are reused across different playlists.
-
-### Export
-
-- Export processing is synchronous.
-- The frontend displays an indeterminate progress indicator rather than an exact percentage.
-- There is no export cancellation or retry interface.
-- Temporary files are cleaned up after the ZIP response is completed.
-- Export depends on yt-dlp, FFmpeg, network connectivity, and video accessibility.
-
-### Infrastructure and Security
-
-- The backend is configured for local access.
-- MySQL credentials are supplied through environment variables.
-- The prototype does not implement production authentication or authorization.
-- There is no background job queue or distributed processing infrastructure.
-- There is no production deployment configuration.
-
-These limitations are acceptable for the current demonstration scope and should be considered when developing the future system.
+This checks that the app compiles. There are no automated frontend tests yet, so playlist features are checked by hand.
 
 ---
 
-## 15. Future Development
+## 13. Current Limitations
 
-The current implementation is intended to serve as a blueprint for a more complete family playlist management system.
-
-Potential improvements include:
-
-### 15.1 User Management
-
-- User registration and authentication.
-- Individual playlist ownership.
-- Access control and authorization.
-- User-specific playlist history.
-
-### 15.2 Playlist Management
-
-- Edit playlist details.
-- Add or remove tracks.
-- Reorder tracks.
-- Delete playlists.
-- Share playlists with other users.
-
-### 15.3 Export Improvements
-
-- Background export processing.
-- Real-time progress tracking.
-- Export cancellation and retry.
-- Export history.
-- Additional authorized output formats.
-
-### 15.4 Security and Reliability
-
-- Dedicated database accounts with restricted privileges.
-- API authentication and authorization.
-- Request rate limiting.
-- Improved logging and error monitoring.
-- Automated database backups.
-- Better temporary file management.
-
-### 15.5 Deployment and Scalability
-
-- Production deployment configuration.
-- Remote database hosting.
-- Background job processing.
-- Improved resource management.
-- Automated testing and continuous integration.
-
-These improvements are considerations for future development and are not part of the current proof of concept.
+- **Export needs FFmpeg and the backend on your machine.** ZIPs are kept in a temporary folder and deleted after an hour.
+- **Deleting export history resets the daily export count,** because that count comes from the same rows.
+- **Removing songs from a playlist has no undo or confirmation.** The songs stay in the library, so they can be added back.
+- **No reordering during search:** drag and Move up/down are turned off while the playlist search box has text.
+- **Runs locally, by design.** Each family computer runs YT-MP3 itself; there's no online server. Online hosting was dropped because YouTube often blocks downloads from cloud servers (see section 14).
+- **The installer is for Windows only.** On macOS or Linux, follow sections 8 and 9 by hand.
+- **The app runs while its window is open.** Closing the YT-MP3 window stops it, including any export in progress.
+- **Only one backend process is supported.** Background imports and exports, download links and the restart cleanup all assume a single process.
+- **Library size:** the whole library is loaded into the browser (1,000 songs per request) and paged there, so search, the summary cards and Add to Playlist see every song. A very large library takes longer to open.
+- **Live updates need Realtime turned on** (section 8.4, step 3). Without it, pages still catch up when you return to the tab, but don't update by themselves.
+- **Delete notices reach every signed-in user.** Supabase can't check who owned a deleted row, so it sends the deleted row's ID (a random ID, no titles or names) to everyone watching that table. Pages ignore IDs they aren't showing, except removals from a playlist, which cause a quiet reload.
+- **Daily quotas:** the defaults in `private.app_limits` are placeholder values. Set them to what you want (section 6).
+- **Google consent screen:** keep it in **Testing**, with your family as test users (INSTALL.md), because the repository and `supabase-public.env` are public.
+- **Song details are trusted from the user's own computer.** Without a secret key, someone with technical skill could call the import functions directly and add songs with made-up titles to their *own* library. It can't affect anyone else.
 
 ---
 
-## 16. Legal and Usage Considerations
+## 14. Roadmap
 
-This application is a technical proof of concept for playlist organization and authorized audio export.
-
-Users are responsible for ensuring that they have the necessary rights or authorization to download and convert any media processed through the application.
-
-The application does not intend to bypass YouTube's access controls, restrictions, or content protection mechanisms.
-
-Users and future developers should review applicable copyright laws, content licenses, and YouTube's terms of service before deploying or expanding the system.
+1. ~~**Playlists:** create playlists, add songs, reorder, rename and delete.~~ Done in Milestone 3.
+2. ~~**Export:** download a playlist as a ZIP of numbered MP3s, with an Export History page.~~ Done in Milestone 4.
+3. ~~**Cleanup and security review:** delete the legacy POC files and the `/poc` route, pin the backend packages, and bring `schema.sql` in line with the live database.~~ Done.
+4. **Live progress:** show import and export progress through Supabase Realtime instead of polling every second. (Pages already use Realtime to stay in step.)
+5. **Faster token checks:** verify login tokens locally with the project's public keys, instead of calling Supabase on each request.
+6. **Frontend tests:** automated tests for the playlist and library pages.
+7. ~~**Local deployment:** an install guide and setup and start scripts for each family computer.~~ Done: see [INSTALL.md](INSTALL.md). Online hosting was dropped: YouTube often blocks downloads from cloud servers, and a host that can run FFmpeg would add a monthly cost.
+8. ~~**No secret key on family computers:** the backend acts as the signed-in user, and background work uses per-job keys; Setup asks nothing.~~ Done: see section 6.
 
 ---
 
-## Acknowledgment
+## 15. Legal and Usage Considerations
 
-YT-MP3: Family Playlist Maker was developed as a proof of concept to demonstrate the integration of modern frontend technologies, a Python REST API, relational database storage, and audio processing tools.
+This is a personal, family-use project. You are responsible for making sure you have the rights to any media you process.
 
-The project is intended to provide a functional starting point and architectural reference for the development of a future family playlist management system.
+The application doesn't bypass YouTube's access controls or content protection. Review copyright law, content licenses and YouTube's Terms of Service before deploying the app or expanding it beyond personal use.

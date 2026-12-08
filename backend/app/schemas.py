@@ -1,60 +1,33 @@
+"""
+Request and response shapes (Pydantic) for the API.
+"""
 
-from pydantic import BaseModel, Field, field_validator
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
 
 
 class ImportRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=150)
+    # One entry per link. Blank entries are ignored by the importer.
     urls: list[str] = Field(min_length=1, max_length=50)
 
-    @field_validator("name")
-    @classmethod
-    def validate_name(cls, value):
-        value = value.strip()
 
-        if not value:
-            raise ValueError("Playlist name cannot be empty.")
-
-        return value
+class ImportStarted(BaseModel):
+    batch_id: str
+    total_links: int
 
 
-class TrackResponse(BaseModel):
-    song_id: int
-    video_id: str
-    title: str
-    source_url: str
-    duration_seconds: int | None
-    position: int
+class ExportRequest(BaseModel):
+    playlist_id: UUID
+    format: Literal["zip"] = "zip"  # ZIP is the only format for now
 
 
-class PlaylistResponse(BaseModel):
-    playlist_id: int
-    name: str
-    created_at: str | None
-    track_count: int
-    tracks: list[TrackResponse]
+class ExportStarted(BaseModel):
+    export_id: str
+    total_songs: int
 
 
-class PlaylistListResponse(BaseModel):
-    playlists: list[PlaylistResponse]
-    max_links_per_import: int
-
-
-class ImportedTrack(BaseModel):
-    video_id: str
-    title: str
-    duration_seconds: int
-    position: int
-
-
-class SkippedTrack(BaseModel):
-    line: int
-    url: str
-    reason: str
-
-
-class ImportResponse(BaseModel):
-    playlist_id: int
-    name: str
-    track_count: int
-    added: list[ImportedTrack]
-    skipped: list[SkippedTrack]
+class DownloadLink(BaseModel):
+    # A path on this server, valid for 60 seconds: /exports/download/<token>
+    path: str
